@@ -1,0 +1,83 @@
+name: Build APK from Release ZIP
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag that contains grantwallet_source.zip
+        required: true
+        default: v1.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to upload to release
+
+    steps:
+      - name: Checkout (repo metadata only)
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Pick tag
+        id: picktag
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "TAG=${{ github.event.release.tag_name }}" >> $GITHUB_OUTPUT
+          else
+            echo "TAG=${{ inputs.tag }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Download grantwallet_source.zip from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ steps.picktag.outputs.TAG }}" \
+            --repo "${{ github.repository }}" \
+            -p "grantwallet_source.zip" \
+            --dir .
+          ls -lh
+
+      - name: Unzip project
+        run: |
+          mkdir src
+          unzip -q grantwallet_source.zip -d src
+          ROOT="$(dirname "$(find src -maxdepth 6 -type f -name gradlew -print -quit)")"
+          if [ -z "$ROOT" ]; then
+            echo "No Gradle wrapper found in ZIP"; exit 1
+          fi
+          echo "ROOT=$ROOT" >> $GITHUB_ENV
+
+      - name: Make gradlew executable
+        run: chmod +x "$ROOT/gradlew"
+
+      - name: Build APK (release; fallback to debug)
+        working-directory: ${{ env.ROOT }}
+        run: |
+          ./gradlew clean assembleRelease || ./gradlew assembleDebug
+
+      - name: Locate APK
+        run: |
+          APK=$(find "$ROOT" -type f -name "*.apk" | head -n1)
+          if [ -z "$APK" ]; then echo "APK not found"; exit 1; fi
+          echo "APK=$APK" >> $GITHUB_ENV
+          echo "Found: $APK"
+
+      - name: Upload CI artifact (quick download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrantWallet-APK
+          path: ${{ env.APK }}
+
+      - name: Attach APK to the same release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ steps.picktag.outputs.TAG }}" "${{ env.APK }}" --clobber
